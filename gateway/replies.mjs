@@ -73,11 +73,26 @@ function decisions(office) {
   const stale = office.boards.ledger
     .filter((t) => t.stale && t.status !== "review")
     .sort((a, b) => ageOf(b) - ageOf(a));
+  const overdue = office.boards.ledger.filter((t) => t.overdue_days).sort((a, b) => b.overdue_days - a.overdue_days);
   const out = [];
+  if (overdue.length)
+    out.push("", `**마감 지남 ${overdue.length}건**`, "", ...overdue.slice(0, 5).map((t) => `- ${t.id} ${t.title} — 마감 ${t.due} (${t.overdue_days}일 지남)`));
   if (review.length) out.push("", `**결정 대기 ${review.length}건**`, "", ...review.slice(0, 5).map(line));
   else out.push("", "결정 대기로 분류된 항목은 없습니다.");
   if (stale.length) out.push("", `**7일+ 방치 ${stale.length}건** (오래된 순)`, "", ...stale.slice(0, 5).map(line));
   return out;
+}
+
+/** 종결된 항목 = 결정 기록. 진행판에서는 빠졌고 여기서 찾는다. */
+function decisionLog(office) {
+  const log = office.decisions ?? [];
+  if (!log.length) return ["", "기록된 결정·종결이 없습니다."];
+  return [
+    "",
+    `**최근 결정·종결 ${Math.min(log.length, 7)}건** (전체 ${log.length})`,
+    "",
+    ...log.slice(0, 7).map((d) => `- ${d.id} ${d.title} — ${d.outcome}${d.closed_at ? ` · ${d.closed_at}` : " · 종결일 미기록"}${d.resolution ? ` · ${d.resolution}` : ""}`),
+  ];
 }
 
 function pipeline(office) {
@@ -116,7 +131,8 @@ function header(office) {
 function analystReply(text, office) {
   const q = text.toLowerCase();
   const out = [header(office)];
-  if (/파이프라인|캠페인|pipeline|campaign/.test(q)) out.push(...pipeline(office));
+  if (/결정\s*(기록|사항|내역)|종결|마감된|decision log/.test(q)) out.push(...decisionLog(office));
+  else if (/파이프라인|캠페인|pipeline|campaign/.test(q)) out.push(...pipeline(office));
   else if (/위생|좀비|zombie|hygiene/.test(q)) out.push(...hygiene(office));
   else out.push(...decisions(office));
   out.push(

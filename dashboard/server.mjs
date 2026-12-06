@@ -57,7 +57,8 @@ export function personView(insights, name, who, { messages = 100, before = null 
     stats: p.stats,
     activity: p.L1 ?? {},
     daily_reports: p.daily_reports.slice(0, 60),
-    todos: todos.map((t) => ({ id: t.id, title: t.title, status: t.board_status, source_status: t.status, kind: t.kind, age_days: t.age_days, stale: t.stale, room: t.room, due: t.due })),
+    todos: todos.map((t) => ({ id: t.id, title: t.title, status: t.board_status, source_status: t.status, kind: t.kind, age_days: t.age_days, stale: t.stale, room: t.room, due: t.due,
+      overdue_days: t.overdue_days ?? null, opened: t.opened ?? null, closed_at: t.closed_at ?? null, outcome: t.outcome ?? null, resolution: t.resolution ?? null })),
     campaigns: p.campaigns,
     messages: mine.slice(-messages).reverse(),
     has_more: mine.length > messages,
@@ -74,6 +75,10 @@ export function teamView(office) {
     daily: office.daily,
     counts: office.counts,
     decisions: ledger.filter((t) => t.status === "review").sort((a, b) => (b.age_days ?? 0) - (a.age_days ?? 0)),
+    overdue: ledger.filter((t) => t.overdue_days).sort((a, b) => b.overdue_days - a.overdue_days),
+    open: ledger,
+    // 종결된 항목은 진행판에서 빠지고 여기 결정 기록으로 남는다(반출 게이트 통과본)
+    decision_log: office.decisions ?? [],
     stale: ledger.filter((t) => t.stale && t.status !== "review").sort((a, b) => (b.age_days ?? 0) - (a.age_days ?? 0)),
     blocked: ledger.filter((t) => t.status === "blocked"),
     pipeline: office.boards.pipeline,
@@ -107,6 +112,26 @@ export function problemsView(insights, office) {
     decisions_brief: insights?.decisions ?? null,
     coverage: insights?.coverage ?? null,
   };
+}
+
+/**
+ * 주간·월간. 관리자는 전부. 팀원은 팀 집계 + **자기** 진행만, 그리고 To-do·결정의 제목은 반출 게이트를 통과한
+ * 사무실 보드(office.json)에 있는 것만 — 인사이트의 장부 원문 제목·결정 사유는 게이트 밖이다.
+ */
+export function periodsView(insights, office, who, kind) {
+  const list = insights?.periods?.[kind === "month" ? "months" : "weeks"] ?? [];
+  if (isAdmin(who)) return list;
+  const gated = new Map([...(office?.boards?.ledger ?? []), ...(office?.decisions ?? [])].map((t) => [t.id, t]));
+  const title = (id) => gated.get(id)?.title ?? "(팀 보드에 없는 항목)";
+  // 담당자는 사무실 칸반에서 팀 모두에게 보이는 값(보드의 assignee)만 쓴다. 가렸다고 '미기록'으로 쓰면 거짓이 된다.
+  const names = new Map((office?.members ?? []).map((m) => [m.key, m.display_name]));
+  const owner = (id) => names.get(gated.get(id)?.assignee) ?? null;
+  return list.map((p) => ({
+    ...p,
+    progress: p.progress.filter((x) => x.name === who.person),
+    todos: { ...p.todos, open_items: p.todos.open_items.map((i) => ({ ...i, title: title(i.id), owner: i.owner === who.person ? i.owner : owner(i.id) })) },
+    decisions: p.decisions.map((d) => ({ ...d, title: title(d.id), resolution: gated.get(d.id)?.resolution ?? null, owner: owner(d.id) })),
+  }));
 }
 
 export function searchMessages(insights, who, q, { person = null, room = null, limit = 200 } = {}) {
@@ -161,6 +186,7 @@ export function createDashboard({ root, briefsDir, jwtSecret, deskPort = 3300, a
       if (req.method !== "GET") return send(res, 405, { error: "읽기 전용입니다" });
       const url = new URL(req.url ?? "/", "http://dashboard.local");
       if (url.pathname === "/") return send(res, 200, renderDashboardPage(), "text/html; charset=utf-8");
+      if (url.pathname === "/favicon.ico") { res.writeHead(204, { "Cache-Control": "max-age=86400" }); return res.end(); }
 
       const session = verifyJwt(readCookie(req.headers.cookie, "token"), jwtSecret);
       const who = session ? identity(session.userId) : null;
@@ -185,6 +211,8 @@ export function createDashboard({ root, briefsDir, jwtSecret, deskPort = 3300, a
       switch (url.pathname) {
         case "/api/team":
           return send(res, 200, teamView(office()));
+        case "/api/periods":
+          return send(res, 200, { kind: q.get("kind") === "month" ? "month" : "week", periods: periodsView(data, office(), who, q.get("kind")) });
         case "/api/person": {
           const name = q.get("name") || who.person;
           const view = personView(data, name, who, { before: q.get("before") });

@@ -29,8 +29,9 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from build_office import KST, STALE_DAYS, load_campaigns, load_todos, parse_time, read_json, todo_status  # noqa: E402
+from build_office import KST, STALE_DAYS, TERMINAL_LABEL, load_campaigns, load_todos, parse_time, read_json, todo_status  # noqa: E402
 from daily_report import REPORT_HEAD_RE, parse_daily_report, read_jsonl  # noqa: E402,F401
+from periods import build_periods  # noqa: E402
 
 SCHEMA_VERSION = 1
 
@@ -121,9 +122,11 @@ def index_reports(briefs_dir: Path) -> list[dict]:
         add("analysis", p, None)
     for p in briefs_dir.glob("lark_monthly_*.md"):
         add("monthly", p, re.sub(r"^lark_monthly_", "", p.stem))
-    order = {"analysis": 0, "monthly": 1, "weekly": 2, "brief": 3, "daily": 4}
-    items.sort(key=lambda r: (order[r["kind"]], r["date"] or ""), reverse=False)
-    return sorted(items, key=lambda r: (r["date"] or "0000"), reverse=True)
+    # 최신 날짜 먼저, 같은 날짜면 월간 > 주간 > 브리핑 > 일간 (종합 분석은 날짜가 없어 맨 끝)
+    order = {"monthly": 0, "weekly": 1, "brief": 2, "daily": 3, "analysis": 4}
+    items.sort(key=lambda r: order[r["kind"]])
+    items.sort(key=lambda r: r["date"] or "0000", reverse=True)
+    return items
 
 
 def latest_decisions(briefs_dir: Path) -> dict | None:
@@ -149,7 +152,12 @@ def build_insights(data_dir: Path, briefs_dir: Path, roster: dict | None, live_p
     todos = load_todos(data_dir, now, hits)
     for t in todos:  # 사무실 보드와 같은 규칙(build_office.todo_status) — 규칙은 한 곳에만
         t["board_status"] = todo_status(t)
-        t["stale"] = t["board_status"] in {"todo", "review", "blocked"} and (t["age_days"] or 0) >= STALE_DAYS
+        # 경과일을 모르면(None) 방치로 세지 않는다 — 0 으로 뭉개지 않는다(`x or 0` 금지)
+        t["stale"] = t["board_status"] in {"todo", "review", "blocked"} and t["age_days"] is not None and t["age_days"] >= STALE_DAYS
+        t["outcome"] = TERMINAL_LABEL.get(t["board_status"])
+        due = parse_time(t.get("due"))
+        late = (now.date() - due.astimezone(KST).date()).days if due and t["board_status"] in {"todo", "review", "blocked"} else None
+        t["overdue_days"] = late if late and late > 0 else None
     campaigns = load_campaigns(data_dir, hits)
     people_raw = (read_json(data_dir / "people.json") or {}).get("people") or {}
     roster_names = {m["name"] for m in (roster or {}).get("members", [])}
@@ -218,14 +226,16 @@ def build_insights(data_dir: Path, briefs_dir: Path, roster: dict | None, live_p
         for k, p in (("full", briefs_dir / "dashboard" / "lark_dashboard.html"), ("share", briefs_dir / "dashboard" / "lark_dashboard_share.html"))
         if p.exists()
     }
+    reports = index_reports(briefs_dir)
     return {
         "schema": SCHEMA_VERSION,
         "generated_at": now.isoformat(timespec="seconds"),
+        "periods": build_periods(todos, messages, persons, campaigns, reports, now.astimezone(KST).date()),
         "persons": dict(sorted(persons.items())),
         "rooms": dict(sorted(rooms.items(), key=lambda kv: kv[1]["last"] or "", reverse=True)),
         "messages": messages,
         "todos": {t["id"]: t for t in todos},
-        "reports": index_reports(briefs_dir),
+        "reports": reports,
         "decisions": latest_decisions(briefs_dir),
         "dashboards": dashboards,
         "coverage": {**coverage, "unresolved_authors": unresolved},

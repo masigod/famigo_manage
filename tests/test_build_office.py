@@ -46,17 +46,37 @@ class BuildOfficeTest(unittest.TestCase):
 
     def test_todos_count_keys_not_rows(self):
         ledger = {t["id"]: t for t in self.office["boards"]["ledger"]}
+        decisions = {d["id"]: d for d in self.office["decisions"]}
         self.assertEqual(len(ledger), len(self.office["boards"]["ledger"]))
-        self.assertEqual(ledger["T002"]["status"], "done")  # 뒤 행(resolved)이 앞 행을 덮는다
-        self.assertEqual(ledger["T002"]["title"], "가상 방 접두사 정리")  # 앞 행의 제목은 남는다
+        self.assertNotIn("T002", ledger)  # 뒤 행(resolved)이 앞 행을 덮는다 → 보드에서 빠진다
+        self.assertEqual(decisions["T002"]["title"], "가상 방 접두사 정리")  # 앞 행의 제목은 남는다
 
     def test_status_mapping(self):
         ledger = {t["id"]: t for t in self.office["boards"]["ledger"]}
         self.assertEqual(ledger["T001"]["status"], "review")  # decision → 사람 결정 대기
         self.assertEqual(ledger["T004"]["status"], "blocked")
-        self.assertEqual(ledger["T005"]["status"], "archived")  # closed_wrong 은 지우지 않고 보관
+        self.assertNotIn("T005", ledger)  # closed_wrong 도 보드에서 빠지고
         self.assertTrue(ledger["T001"]["stale"])
-        self.assertFalse(ledger["T002"]["stale"])
+
+    def test_closed_items_become_decisions(self):
+        """마감된 항목은 지우지 않고 결정 기록으로 — 종결일과 결정 내용은 종결 전이 행에서만 읽는다."""
+        decisions = {d["id"]: d for d in self.office["decisions"]}
+        self.assertEqual(decisions["T002"]["outcome"], "결정·완료")
+        self.assertEqual(decisions["T002"]["closed_at"], "2026-09-26")
+        self.assertEqual(decisions["T002"]["resolution"], "가상 접두사 정리 — 방 이름 일괄 변경으로 결정")
+        self.assertEqual(decisions["T005"]["outcome"], "판정 정정·대체")  # closed_wrong 은 정정으로 남는다
+        self.assertIsNone(decisions["T005"]["closed_at"])  # 종결 행에 날짜가 없으면 미기록 — 오늘로 채우지 않는다
+        self.assertEqual(self.office["counts"]["decisions"], 2)
+
+    def test_reopened_item_is_open_again(self):
+        ledger = {t["id"]: t for t in self.office["boards"]["ledger"]}
+        self.assertIn("T007", ledger)  # 닫혔다 다시 열린 항목은 진행판에 있다
+        self.assertNotIn("T007", {d["id"] for d in self.office["decisions"]})
+
+    def test_overdue_open_items(self):
+        ledger = {t["id"]: t for t in self.office["boards"]["ledger"]}
+        self.assertEqual(ledger["T003"]["overdue_days"], 7)  # 마감 9/20, 기준 9/27
+        self.assertIsNone(ledger["T001"]["overdue_days"])  # 마감 9/30 은 아직 안 지났다
 
     def test_assignee_resolved_through_aliases_only(self):
         ledger = {t["id"]: t for t in self.office["boards"]["ledger"]}

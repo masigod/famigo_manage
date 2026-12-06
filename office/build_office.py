@@ -67,7 +67,11 @@ TODO_FIELDS = {
     "owner": ["owner", "assignee", "who", "person", "담당"],
     "campaign": ["campaign", "campaign_name", "project"],
     "due": ["due", "deadline"],
+    # 종결 전이 행에서만 읽는다 — 그 행의 날짜가 종결일, 그 행의 사유가 결정 내용이다.
+    "closed": ["closed", "closed_at", "closed_on", "resolved_at", "resolved_on", "done_at", "updated", "updated_at", "ts", "date"],
+    "resolution": ["resolution", "decision", "decided", "result", "outcome", "reason", "note"],
 }
+TERMINAL_LABEL = {"done": "결정·완료", "archived": "판정 정정·대체"}
 PERSON_L1_FIELDS = {
     "name": ["display_name", "name", "nickname", "alias"],
     "role": ["role", "title", "position", "job", "직무"],
@@ -334,7 +338,17 @@ def load_todos(data_dir: Path, now: dt.datetime, hits: dict) -> list[dict]:
         if tid not in latest:
             order.append(tid)
             latest[tid] = {}
-        latest[tid].update({k: v for k, v in row.items() if v is not None})
+        was_closed = latest[tid].get("_closed_status") is not None
+        latest[tid].update({k: v for k, v in row.items() if v is not None and not k.startswith("_")})
+        status = (_str(pick(row, TODO_FIELDS["status"], None, "")) or "").lower()
+        if status in TERMINAL_DONE | TERMINAL_ARCHIVED:
+            if not was_closed:  # 처음 닫힌 전이 행이 종결일·결정 내용의 근거다
+                latest[tid]["_closed_status"] = status
+                latest[tid]["_closed_at"] = _str(pick(row, TODO_FIELDS["closed"], hits, "todo.closed"))
+                latest[tid]["_resolution"] = _str(pick(row, TODO_FIELDS["resolution"], hits, "todo.resolution"))
+        elif status:  # 다시 열렸으면 종결 기록을 지운다
+            for k in ("_closed_status", "_closed_at", "_resolution"):
+                latest[tid].pop(k, None)
     todos = []
     for tid in order:
         row = latest[tid]
@@ -355,6 +369,10 @@ def load_todos(data_dir: Path, now: dt.datetime, hits: dict) -> list[dict]:
                 "owner": _str(pick(row, TODO_FIELDS["owner"], hits, "todo.owner")),
                 "campaign": _str(pick(row, TODO_FIELDS["campaign"], hits, "todo.campaign")),
                 "due": _str(pick(row, TODO_FIELDS["due"], hits, "todo.due")),
+                "opened": opened.date().isoformat() if opened else None,
+                # 종결일은 전이 행의 날짜만 믿는다. 없으면 None(미기록) — 오늘로 채우지 않는다.
+                "closed_at": (lambda t: t.date().isoformat() if t else None)(parse_time(row.get("_closed_at"))),
+                "resolution": row.get("_resolution"),
             }
         )
     return todos
@@ -570,9 +588,29 @@ def build_office(
     def owner_key(name: str | None) -> str | None:
         return alias_to_key.get(name.lower()) if name else None
 
-    ledger = []
+    # 보드에는 **열린 일만** 둔다. 종결된 항목은 지우지 않고 결정 기록(decisions)으로 옮긴다 — 진행판이
+    # 끝난 일로 덮이지 않게(2026-12-06 Dylan: "마감된 내용은 결정 사항으로, 실제 진행 위주로").
+    ledger, decisions = [], []
     for t in todos:
         status = todo_status(t)
+        if status in {"done", "archived"}:
+            decisions.append(
+                {
+                    "id": t["id"],
+                    "title": t["title"],
+                    "kind": t["kind"],
+                    "outcome": TERMINAL_LABEL[status],
+                    "source_status": t["status"],
+                    "opened": t.get("opened"),
+                    "closed_at": t.get("closed_at"),  # None = 종결일 미기록
+                    "resolution": t.get("resolution"),
+                    "room": t["room"],
+                    "assignee": owner_key(t["owner"]),
+                }
+            )
+            continue
+        due = parse_time(t.get("due"))
+        overdue = (now.date() - due.astimezone(KST).date()).days if due else None
         ledger.append(
             {
                 "id": t["id"],
@@ -586,9 +624,12 @@ def build_office(
                 and t["age_days"] >= STALE_DAYS,
                 "room": t["room"],
                 "due": t.get("due"),
+                "overdue_days": overdue if overdue is not None and overdue > 0 else None,
+                "opened": t.get("opened"),
                 "assignee": owner_key(t["owner"]),
             }
         )
+    decisions.sort(key=lambda d: (d["closed_at"] or "", d["id"]), reverse=True)
 
     def campaign_of(room: dict) -> dict | None:
         """방 ↔ 캠페인: rooms.json 의 campaign 필드 → 캠페인의 방 기록 → 이름 일치 순. 못 찾으면 None(추측 안 함)."""
@@ -643,6 +684,8 @@ def build_office(
         "todos": len(ledger),
         "todos_open": sum(1 for t in ledger if t["status"] in {"todo", "review", "blocked"}),
         "todos_stale": sum(1 for t in ledger if t["stale"]),
+        "todos_overdue": sum(1 for t in ledger if t["overdue_days"]),
+        "decisions": len(decisions),
         "members": sum(1 for m in members if m["kind"] == "member"),
         "campaigns": len(campaigns),
         "pipeline_linked": sum(1 for x in pipeline if x["campaign"]),
@@ -659,6 +702,7 @@ def build_office(
         },
         "members": members,
         "boards": {"ledger": ledger, "pipeline": pipeline, "work": work},
+        "decisions": decisions,
         "hygiene": sorted(hygiene, key=lambda h: -(h["quiet_days"] or 0)),
         "daily": daily,
         "counts": counts,
