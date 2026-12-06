@@ -32,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_office import KST, STALE_DAYS, TERMINAL_LABEL, load_campaigns, load_todos, parse_time, read_json, todo_status  # noqa: E402
 from daily_report import REPORT_HEAD_RE, parse_daily_report, read_jsonl  # noqa: E402,F401
 from periods import build_periods  # noqa: E402
+from company import classify  # noqa: E402
 
 SCHEMA_VERSION = 1
 
@@ -146,7 +147,7 @@ def latest_decisions(briefs_dir: Path) -> dict | None:
 # ---------------------------------------------------------------------------
 
 
-def build_insights(data_dir: Path, briefs_dir: Path, roster: dict | None, live_path: Path | None, now: dt.datetime) -> dict:
+def build_insights(data_dir: Path, briefs_dir: Path, roster: dict | None, live_path: Path | None, now: dt.datetime, config: dict | None = None) -> dict:
     messages, coverage = load_messages(data_dir, live_path)
     hits: dict = {}
     todos = load_todos(data_dir, now, hits)
@@ -158,6 +159,7 @@ def build_insights(data_dir: Path, briefs_dir: Path, roster: dict | None, live_p
         due = parse_time(t.get("due"))
         late = (now.date() - due.astimezone(KST).date()).days if due and t["board_status"] in {"todo", "review", "blocked"} else None
         t["overdue_days"] = late if late and late > 0 else None
+        t.update(classify({**t, "status": t["board_status"], "due_in_days": -late if late is not None and late <= 0 else None}, config))
     campaigns = load_campaigns(data_dir, hits)
     people_raw = (read_json(data_dir / "people.json") or {}).get("people") or {}
     roster_names = {m["name"] for m in (roster or {}).get("members", [])}
@@ -249,6 +251,7 @@ def main(argv=None) -> int:
     ap.add_argument("--roster", type=Path)
     ap.add_argument("--live", type=Path, help="lark_live.py 실시간 원문 (out/live/messages.jsonl)")
     ap.add_argument("--out", type=Path, default=Path("out/insights.json"))
+    ap.add_argument("--config", type=Path, default=Path("config/office.config.json"), help="회사 관점 규칙(company)")
     ap.add_argument("--now")
     args = ap.parse_args(argv)
     data_dir = args.data_dir.expanduser()
@@ -258,7 +261,8 @@ def main(argv=None) -> int:
     briefs_dir = (args.briefs_dir or data_dir.parent).expanduser()
     roster = read_json(args.roster) if args.roster and args.roster.exists() else None
     now = parse_time(args.now) if args.now else dt.datetime.now(KST)
-    insights = build_insights(data_dir, briefs_dir, roster, args.live, now)
+    config = read_json(args.config) if args.config and args.config.exists() else {}
+    insights = build_insights(data_dir, briefs_dir, roster, args.live, now, config or {})
     args.out.parent.mkdir(parents=True, exist_ok=True)
     tmp = args.out.with_suffix(".tmp")
     tmp.write_text(json.dumps(insights, ensure_ascii=False), encoding="utf-8")

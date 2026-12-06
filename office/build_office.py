@@ -31,6 +31,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from company import classify  # noqa: E402  회사 관점 To-do
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 SCHEMA_VERSION = 1
 KST = dt.timezone(dt.timedelta(hours=9))
@@ -606,11 +609,17 @@ def build_office(
                     "resolution": t.get("resolution"),
                     "room": t["room"],
                     "assignee": owner_key(t["owner"]),
+                    **{k: v for k, v in classify({**t, "status": status}, config).items() if k in ("area", "area_why", "campaign", "actor")},
                 }
             )
             continue
         due = parse_time(t.get("due"))
         overdue = (now.date() - due.astimezone(KST).date()).days if due else None
+        company = classify(
+            {**t, "status": status, "overdue_days": overdue if overdue and overdue > 0 else None,
+             "due_in_days": -overdue if overdue is not None and overdue <= 0 else None},
+            config,
+        )
         ledger.append(
             {
                 "id": t["id"],
@@ -627,6 +636,8 @@ def build_office(
                 "overdue_days": overdue if overdue is not None and overdue > 0 else None,
                 "opened": t.get("opened"),
                 "assignee": owner_key(t["owner"]),
+                # 회사 관점(office/company.py): 누가 움직여야 하나 · 사업 영역 · 우선순위와 그 이유
+                **company,
             }
         )
     decisions.sort(key=lambda d: (d["closed_at"] or "", d["id"]), reverse=True)

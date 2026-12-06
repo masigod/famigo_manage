@@ -66,16 +66,21 @@ def _period(kind, pid, label, start, end, today, *, todos, messages, reports_by_
 
     # ── To-do 흐름 ──
     opened, closed, open_end, carried, overdue_end, unknown_closed = [], [], [], [], [], 0
+    by_area = defaultdict(lambda: {"opened": 0, "closed": 0, "open": 0, "overdue": 0})
+    by_actor = defaultdict(int)
     cut = min(end, today)  # 진행 중인 기간은 오늘까지만 본다
     for t in todos:
         o = _date(t.get("opened"))
         c = _date(t.get("closed_at"))
         is_closed = t["board_status"] not in OPEN
+        area = t.get("area") or "미분류"
         if o and start <= o <= cut:  # 오늘 이후 날짜는 미도래 — 신규로 세지 않는다
             opened.append(t["id"])
+            by_area[area]["opened"] += 1
         if is_closed and c and start <= c <= cut:
             closed.append({"id": t["id"], "title": t["title"], "outcome": t.get("outcome"), "closed_at": c.isoformat(),
-                           "resolution": t.get("resolution"), "owner": t.get("owner")})
+                           "resolution": t.get("resolution"), "owner": t.get("owner"), "area": area})
+            by_area[area]["closed"] += 1
         if not o or o > cut:
             continue
         if is_closed and not c:
@@ -88,13 +93,18 @@ def _period(kind, pid, label, start, end, today, *, todos, messages, reports_by_
         item = {"id": t["id"], "title": t["title"], "status": t["board_status"] if not is_closed else "todo",
                 "owner": t.get("owner"), "opened": o.isoformat(), "age_days": (cut - o).days,
                 "due": t.get("due"), "overdue_days": (cut - due).days if due and due < cut else None,
-                "kind": t.get("kind")}
+                "kind": t.get("kind"), "area": area, "actor": t.get("actor"), "campaign": t.get("campaign"),
+                "priority": t.get("priority"), "priority_why": t.get("priority_why", [])}
         open_end.append(item)
+        by_area[area]["open"] += 1
+        by_actor[item["actor"] or "실무 진행"] += 1
         if o < start:
             carried.append(t["id"])
         if item["overdue_days"]:
             overdue_end.append(t["id"])
-    open_end.sort(key=lambda i: (-(i["overdue_days"] or 0), -i["age_days"]))
+            by_area[area]["overdue"] += 1
+    # 회사 우선순위 순 (점수가 없으면 마감 지남·오래된 순)
+    open_end.sort(key=lambda i: (-(i["priority"] or 0), -(i["overdue_days"] or 0), -i["age_days"]))
 
     # ── 활동 ──
     per_day = defaultdict(int)
@@ -158,6 +168,8 @@ def _period(kind, pid, label, start, end, today, *, todos, messages, reports_by_
             "overdue": len(overdue_end),
             "unknown_closed": unknown_closed,
             "open_items": open_end[:40],
+            "by_area": dict(sorted(by_area.items(), key=lambda kv: -(kv[1]["open"] + kv[1]["opened"]))),
+            "by_actor": dict(by_actor),
         },
         "decisions": sorted(closed, key=lambda d: d["closed_at"], reverse=True),
         "progress": progress,

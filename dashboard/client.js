@@ -29,6 +29,9 @@ const initials = (name) => (name || "?").trim().slice(0, 1).toUpperCase();
 const tag = (text, kind = "") => $("span", { class: "tag " + kind }, text);
 const STATUS = { review: ["결정 대기", "warn"], blocked: ["막힘", "bad"], todo: ["할 일", "info"], done: ["완료", "ok"], archived: ["정정·대체", ""] };
 const statusTag = (s) => tag(...(STATUS[s] || [s, ""]));
+const ACTORS = ["경영 결정", "외부 대기", "실무 진행", "내부 관리"];
+const ACTOR_TAG = { "경영 결정": "warn", "외부 대기": "bad", "실무 진행": "info", "내부 관리": "" };
+const ACTOR_NOTE = { "경영 결정": "대표·관리자가 정해야 풀린다", "외부 대기": "고객사·파트너 회신을 기다린다", "실무 진행": "담당자가 손대면 끝난다", "내부 관리": "방 정리·신호 — 급하지 않다" };
 
 function toast(msg) {
   const t = document.getElementById("toast");
@@ -257,8 +260,11 @@ function periodBody(p, kind) {
   nodes.push($("h2", { class: "reveal" }, "사람별 진행", $("span", { class: "count" }, "일일보고 기준 · 진행·다음·막힘은 기간 안 가장 최근 보고")));
   nodes.push(p.progress.length ? $("div", { class: "people" }, p.progress.map((x) => personCard(x, p))) : card({}, $("p", { class: "empty" }, "이 기간에 일일보고가 없습니다.")));
 
+  // 영역별 — 회사의 어느 사업에 일이 쌓였나
+  if (t.by_area && Object.keys(t.by_area).length) nodes.push($("h2", { class: "reveal" }, "사업 영역별", $("span", { class: "count" }, "열린 일 · 마감 지남 · 이 기간 신규/종결")), card({}, areaBars(t.by_area)),
+    t.by_actor ? $("div", { class: "row reveal" }, ACTORS.filter((a) => t.by_actor[a]).map((a) => tag(a + " " + t.by_actor[a], ACTOR_TAG[a]))) : null);
   // 열린 To-do
-  nodes.push($("h2", { class: "reveal" }, p.current ? "지금 열린 To-do" : "기말에 열려 있던 To-do", $("span", { class: "count" }, t.open_end + "건 · 마감 지남·오래된 순")));
+  nodes.push($("h2", { class: "reveal" }, p.current ? "지금 열린 To-do" : "기말에 열려 있던 To-do", $("span", { class: "count" }, t.open_end + "건 · 회사 우선순위 순")));
   nodes.push(t.open_items.length ? todoRows(t.open_items.map((i) => ({ ...i, who: i.owner })), 10) : card({}, $("p", { class: "empty" }, "열린 To-do 가 없습니다.")));
 
   // 이 기간의 결정
@@ -322,8 +328,10 @@ function todoRows(items, limit = 12) {
     requestAnimationFrame(() => requestAnimationFrame(() => { bar.style.width = Math.min(100, ((i.age_days || 0) / 60) * 100) + "%"; bar.style.backgroundPosition = Math.min(100, (i.age_days || 0) * 2) + "% 0"; }));
     return $("div", { class: "todo reveal" },
       $("div", { class: "id" }, i.id),
-      $("div", {}, $("div", { class: "t" }, i.title), $("div", { class: "meta" }, [i.who ? "담당 " + i.who : "담당 미기록", i.room ? "방 " + i.room : null, i.due ? "마감 " + i.due : null].filter(Boolean).join(" · ")), $("div", { class: "age", title: "경과 " + days(i.age_days) }, bar)),
-      $("div", { style: "text-align:right" }, statusTag(i.status), i.overdue_days ? tag("마감 " + i.overdue_days + "일 지남", "bad pulse") : null, i.stale ? tag("7일+ 방치", "warn") : null, $("div", { class: "meta" }, days(i.age_days))));
+      $("div", {}, $("div", { class: "t" }, i.title), $("div", { class: "meta" }, [i.who ? "담당 " + i.who : "담당 미기록", i.room ? "방 " + i.room : null, i.due ? "마감 " + i.due : null].filter(Boolean).join(" · ")),
+        i.priority_why && i.priority_why.length ? $("div", { class: "why", title: "회사 우선순위 점수의 이유" }, "우선순위 " + i.priority + " = " + i.priority_why.join(" · ")) : null,
+        $("div", { class: "age", title: "경과 " + days(i.age_days) }, bar)),
+      $("div", { style: "text-align:right" }, i.area ? $("span", { class: "tag area", title: "분류 근거: " + (i.area_why || "기록 없음") }, i.area) : null, i.actor ? tag(i.actor, ACTOR_TAG[i.actor] || "") : null, statusTag(i.status), i.overdue_days ? tag("마감 " + i.overdue_days + "일 지남", "bad pulse") : null, i.stale ? tag("7일+ 방치", "warn") : null, $("div", { class: "meta" }, days(i.age_days))));
   })), items.length > n ? $("button", { class: "btn", onclick: () => paint(items.length) }, (items.length - n) + "건 더 보기") : null);
   paint(limit);
   reveal(host);
@@ -346,41 +354,109 @@ function timeline(decisions) {
   return host;
 }
 
-// ── To-do (지금) ────────────────────────────────────────────────────────────
-function todoPanel(team) {
+// ── 회사 To-do — 누가 움직여야 풀리나 · 어느 사업의 일인가 · 회사가 먼저 할 것 ─────────
+function areaBars(byArea) {
+  const rows = Object.entries(byArea);
+  const peak = Math.max(1, ...rows.map(([, v]) => v.open));
+  return $("div", { class: "areas" }, stagger(rows.map(([name, v]) => {
+    const bar = $("div", { class: "abar" }, $("i", { class: "open" }), $("i", { class: "late" }));
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      bar.children[0].style.width = (v.open / peak) * 100 + "%";
+      bar.children[1].style.width = (v.overdue / peak) * 100 + "%";
+    }));
+    return $("div", { class: "arow" }, $("span", { class: "aname" }, name), bar,
+      $("span", { class: "anum" }, v.open + "", v.overdue ? $("em", {}, " · 지남 " + v.overdue) : null),
+      $("span", { class: "aflow" }, v.opened !== undefined ? "+" + v.opened + " / −" + v.closed : ""));
+  })));
+}
+
+function companyPanel(team) {
   const names = Object.fromEntries(team.members.map((m) => [m.key, m.name]));
-  const items = team.open.map((i) => ({ ...i, who: names[i.assignee] || null }));
-  const filters = {
-    all: ["전체", () => true],
-    overdue: ["마감 지남", (i) => i.overdue_days],
-    review: ["결정 대기", (i) => i.status === "review"],
-    blocked: ["막힘", (i) => i.status === "blocked"],
-    stale: ["7일+ 방치", (i) => i.stale],
-  };
-  let current = "all", q = "";
-  const body = $("div");
+  const items = team.open.map((i) => ({ ...i, who: names[i.assignee] || null })).sort((a, b) => (b.priority || 0) - (a.priority || 0));
+  const decisions = items.filter((i) => i.actor === "경영 결정");
+  const avg = (xs) => (xs.length ? Math.round(xs.reduce((s, i) => s + (i.age_days || 0), 0) / xs.length) : 0);
+  let area = null, actor = null, q = "", mode = "company";
+
+  // 우선순위 Top 10
+  const top = items.slice(0, 10);
+  const peak = Math.max(1, ...top.map((i) => i.priority || 0));
+  const topList = $("div", { class: "rank" }, stagger(top.map((i, n) => {
+    const fillBar = $("i");
+    requestAnimationFrame(() => requestAnimationFrame(() => { fillBar.style.width = ((i.priority || 0) / peak) * 100 + "%"; }));
+    return card({ class: "card rankrow reveal" },
+      $("div", { class: "no" }, String(n + 1)),
+      $("div", {}, $("div", { class: "t" }, i.id + " · " + i.title),
+        $("div", { class: "meta" }, [i.who ? "담당 " + i.who : "담당 미기록", i.campaign ? "캠페인 " + i.campaign : null, i.due ? "마감 " + i.due : null, days(i.age_days) + "째"].filter(Boolean).join(" · ")),
+        $("div", { class: "chips small" }, (i.priority_why || []).map((w) => $("span", { class: "why-chip" }, w)))),
+      $("div", { class: "score" }, $("b", {}, String(i.priority || 0)), $("div", { class: "sbar" }, fillBar), tag(i.area || "미분류", "area"), tag(i.actor, ACTOR_TAG[i.actor] || "")));
+  })));
+
+  // 누가 움직여야 하나
+  const lanes = $("div", { class: "kanban" }, ACTORS.map((a) => {
+    const lane = items.filter((i) => i.actor === a);
+    const oldest = lane.reduce((m, i) => Math.max(m, i.age_days || 0), 0);
+    return card({ class: "card lane-card reveal" + (lane.length && a === "경영 결정" ? " hot" : "") },
+      $("div", { class: "lane-head" }, $("strong", {}, a), $("b", { class: "lane-n" }, String(lane.length))),
+      $("div", { class: "muted", style: "font-size:12px" }, ACTOR_NOTE[a] + (lane.length ? " · 가장 오래된 것 " + oldest + "일" : "")),
+      lane.length ? $("ul", { class: "items " + (a === "외부 대기" ? "blocked" : a === "경영 결정" ? "high" : "doing") }, stagger(lane.slice(0, 5).map((i) => $("li", {}, i.title + " ", $("span", { class: "muted" }, "· " + days(i.age_days)))))) : $("p", { class: "empty" }, "없음"),
+      lane.length > 5 ? $("button", { class: "more-btn", onclick: () => { actor = a; area = null; paint(); listHead.scrollIntoView({ behavior: REDUCED ? "auto" : "smooth" }); } }, lane.length - 5 + "건 더 → 목록에서 보기") : null);
+  }));
+
+  // 사업 영역별
+  const byArea = {};
+  for (const i of items) {
+    const v = (byArea[i.area || "미분류"] ??= { open: 0, overdue: 0, decision: 0, oldest: 0 });
+    v.open++; if (i.overdue_days) v.overdue++; if (i.actor === "경영 결정") v.decision++;
+    v.oldest = Math.max(v.oldest, i.age_days || 0);
+  }
+  const areaCards = $("div", { class: "grid" }, Object.entries(byArea).sort((a, b) => b[1].open - a[1].open).map(([name, v]) =>
+    card({ class: "card area-card reveal", role: "button", tabindex: "0", onclick: () => { area = name; actor = null; paint(); listHead.scrollIntoView({ behavior: REDUCED ? "auto" : "smooth" }); } },
+      $("div", { class: "lane-head" }, $("strong", {}, name), $("b", { class: "lane-n" }, String(v.open))),
+      $("div", { class: "row", style: "margin:6px 0 0" }, v.decision ? tag("결정 필요 " + v.decision, "warn") : null, v.overdue ? tag("마감 지남 " + v.overdue, "bad pulse") : null, tag("가장 오래된 것 " + v.oldest + "일")))));
+
+  // 전체 목록
+  const listHead = $("h2", { class: "reveal" }, "전체 열린 일", $("span", { class: "count" }, "회사 우선순위 순 · 영역·누가 움직여야 하나로 거르기"));
   const chips = $("div", { class: "chips" });
-  const search = $("input", { type: "search", placeholder: "제목·담당·방 검색", "aria-label": "To-do 검색", oninput: (e) => { q = e.target.value.trim().toLowerCase(); paint(); } });
+  const body = $("div");
+  const search = $("input", { type: "search", placeholder: "제목·담당·방·캠페인 검색", "aria-label": "To-do 검색", oninput: (e) => { q = e.target.value.trim().toLowerCase(); paint(); } });
+  const modeBtn = $("button", { class: "btn", onclick: () => { mode = mode === "company" ? "status" : "company"; paint(); } });
   const paint = () => {
-    chips.replaceChildren(...Object.entries(filters).map(([k, [label, fn]]) => $("button", { class: "chip", "aria-pressed": String(k === current), onclick: () => { current = k; paint(); } }, label + " " + items.filter(fn).length)));
-    const shown = items.filter(filters[current][1]).filter((i) => !q || [i.title, i.who, i.room, i.id].join(" ").toLowerCase().includes(q))
-      .sort((a, b) => (b.overdue_days || 0) - (a.overdue_days || 0) || (b.age_days ?? -1) - (a.age_days ?? -1));
-    const lanes = [["review", "결정 대기"], ["blocked", "막힘"], ["todo", "할 일"]];
-    body.replaceChildren(shown.length ? $("div", { class: "kanban" }, lanes.map(([s, label]) => {
+    modeBtn.textContent = mode === "company" ? "상태별 칸반으로 보기" : "회사 우선순위 목록으로 보기";
+    const areas = [...new Set(items.map((i) => i.area || "미분류"))];
+    chips.replaceChildren(
+      $("button", { class: "chip", "aria-pressed": String(!area && !actor), onclick: () => { area = actor = null; paint(); } }, "전체 " + items.length),
+      ...ACTORS.map((a) => $("button", { class: "chip", "aria-pressed": String(actor === a), onclick: () => { actor = actor === a ? null : a; paint(); } }, a + " " + items.filter((i) => i.actor === a).length)),
+      ...areas.map((a) => $("button", { class: "chip", "aria-pressed": String(area === a), onclick: () => { area = area === a ? null : a; paint(); } }, a + " " + items.filter((i) => (i.area || "미분류") === a).length)));
+    const shown = items.filter((i) => (!area || (i.area || "미분류") === area) && (!actor || i.actor === actor))
+      .filter((i) => !q || [i.title, i.who, i.room, i.id, i.campaign].join(" ").toLowerCase().includes(q));
+    if (mode === "company") fill(body, shown.length ? todoRows(shown, 15) : $("p", { class: "empty" }, "조건에 맞는 일이 없습니다."));
+    else fill(body, $("div", { class: "kanban" }, [["review", "결정 대기"], ["blocked", "막힘"], ["todo", "할 일"]].map(([s, label]) => {
       const lane = shown.filter((i) => i.status === s);
       return $("div", { class: "lane" }, $("h3", {}, $("span", {}, label), $("span", { class: "muted" }, lane.length)), lane.length ? todoRows(lane, 8) : $("p", { class: "empty" }, "없음"));
-    })) : $("p", { class: "empty" }, "조건에 맞는 To-do 가 없습니다."));
+    })));
     reveal(body);
   };
   paint();
+
   return [
     $("div", { class: "kpis" },
-      kpi("열린 To-do", team.counts.todos_open), kpi("결정 대기", team.decisions.length, "warn"), kpi("마감 지남", team.counts.todos_overdue ?? team.overdue.length, "bad"),
-      kpi("7일+ 방치", team.counts.todos_stale, "warn"), kpi("결정 기록", team.counts.decisions ?? team.decision_log.length, "ok")),
-    $("h2", { class: "reveal" }, "지금 열린 일", $("span", { class: "count" }, "종결된 항목은 '결정 기록'으로 옮겨졌습니다")),
-    $("div", { class: "row" }, chips, search),
+      kpi("열린 일", items.length),
+      kpi("경영 결정 대기", decisions.length, "warn", $("div", { class: "muted", style: "font-size:11px;margin-top:4px" }, "평균 " + avg(decisions) + "일 대기")),
+      kpi("외부 대기", items.filter((i) => i.actor === "외부 대기").length, "bad"),
+      kpi("마감 지남", items.filter((i) => i.overdue_days).length, "bad"),
+      kpi("보안·리스크", items.filter((i) => i.area === "보안·리스크").length, items.some((i) => i.area === "보안·리스크") ? "bad" : ""),
+      kpi("결정 기록", team.counts.decisions ?? team.decision_log.length, "ok")),
+    $("h2", { class: "reveal" }, "회사 우선순위 — 먼저 할 것", $("span", { class: "count" }, "결정 필요·외부 대기·보안·돈·마감·방치를 합친 점수 (이유를 같이 보여 줌)")),
+    top.length ? topList : card({}, $("p", { class: "empty" }, "열린 일이 없습니다.")),
+    $("h2", { class: "reveal" }, "누가 움직여야 풀리나"),
+    lanes,
+    $("h2", { class: "reveal" }, "사업 영역별", $("span", { class: "count" }, "누르면 아래 목록이 그 영역으로 걸러진다 · 분류 근거는 각 항목에")),
+    areaCards,
+    listHead,
+    $("div", { class: "row" }, chips),
+    $("div", { class: "row" }, search, modeBtn),
     body,
-    $("p", { class: "muted", style: "margin-top:16px" }, "기준 " + team.generated_at + " · Lark 브리핑 데이터 (반출 게이트 통과)"),
+    $("p", { class: "muted", style: "margin-top:16px" }, "영역은 제목·방·캠페인 낱말 규칙으로 나눈다(맞는 규칙이 없으면 미분류). 규칙과 가중치는 config/office.config.json 의 company 에서 바꾼다. 기준 " + team.generated_at),
   ];
 }
 
@@ -502,7 +578,7 @@ function reportsPanel(reports) {
 const TABS = {
   week: { label: "주간", load: () => periodPanel("week") },
   month: { label: "월간", load: () => periodPanel("month") },
-  todo: { label: "To-do", load: async () => todoPanel(await api("/api/team")) },
+  todo: { label: "회사 To-do", load: async () => companyPanel(await api("/api/team")) },
   decisions: { label: "결정 기록", load: async () => decisionPanel(await api("/api/team")) },
   me: { label: "내 일", load: async () => personPanel(await api("/api/person?name=" + encodeURIComponent(ME.person))) },
   people: { label: "사람별", admin: true, load: async () => peoplePanel(await api("/api/problems")) },

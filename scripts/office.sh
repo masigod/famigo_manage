@@ -73,7 +73,7 @@ do_build() {
   # 1. 사람별·관리자용 인사이트 — 게이트를 통과하지 않는 층(원문·리포트·L2·L3). 로컬 전용 0600,
   #    인증된 대시보드와 1:1 대화만 읽는다.
   python3 office/build_insights.py --data-dir "$DATA_DIR" --roster out/lark_roster.json \
-    --live out/live/messages.jsonl --out out/insights.json
+    --live out/live/messages.jsonl --config config/office.config.json --out out/insights.json
   # 2. 말투·성향 → 외형 (out/looks.json 은 설치 때 DeskRPG 에서 추출). 실패해도 사무실은 지금 외형으로 간다.
   python3 office/persona.py --insights out/insights.json --looks out/looks.json --config config/office.config.json \
     --seed-state out/seed_state.json --office out/office.json --out out/persona.json \
