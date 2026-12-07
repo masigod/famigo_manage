@@ -842,7 +842,8 @@ def main(argv: list[str] | None = None) -> int:
     c = office["counts"]
     print(
         f"✓ {args.out} · 기준 {office['generated_at']} · 직원 {c['members']} · "
-        f"장부 {c['todos']}(열림 {c['todos_open']}, 방치 {c['todos_stale']}) · "
+        # 보드에는 열린 일만 있다 — 열림·방치·마감 지남과 결정 기록(종결)을 따로 보인다
+        f"열린 To-do {c['todos_open']}(7일+ 방치 {c['todos_stale']}, 마감 지남 {c.get('todos_overdue', 0)}) · 결정 기록 {c.get('decisions', 0)} · "
         f"파이프라인 {len(office['boards']['pipeline'])} · 좀비 {len(office['hygiene'])} · "
         f"업무 카드 {c.get('work', 0)}(작업 중 {c.get('work_running', 0)}명) · 게이트 {office['gate']}"
     )
