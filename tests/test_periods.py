@@ -108,9 +108,6 @@ class PeriodsTest(unittest.TestCase):
         self.assertEqual(sep["totals"]["reporters"], 2)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class CoverageTest(unittest.TestCase):
     """수집 기록이 있으면: 훑은 날의 0 = 무활동, 기록 없는 날 = 미확보(None), 일부 실패 = 부분."""
@@ -149,3 +146,7 @@ class CoverageTest(unittest.TestCase):
             self.assertEqual(cov["2026-10-05"], {"swept": 73, "failed": 0, "coverage": "full"})
             self.assertEqual(cov["2026-10-06"]["failed"], 2)
             self.assertIsNone(build_insights.load_coverage(Path(d) / "nothing"))
+
+
+if __name__ == "__main__":
+    unittest.main()
