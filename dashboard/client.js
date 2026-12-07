@@ -253,7 +253,7 @@ function periodBody(p, kind) {
       t.unknown_closed ? $("p", { class: "muted", style: "font-size:12px;margin-top:8px" }, "종결일이 기록되지 않은 항목 " + t.unknown_closed + "건은 어느 기간에도 넣지 않았습니다(날짜를 짐작하지 않음).") : null));
 
   // 활동
-  nodes.push($("h2", { class: "reveal" }, kind === "week" ? "이번 주 리듬" : "이달의 형태", $("span", { class: "count" }, "사람 발화 " + p.totals.messages + " · 활동 " + p.totals.active_people + "명 · 보고자 " + p.totals.reporters + "명")),
+  nodes.push($("h2", { class: "reveal" }, kind === "week" ? "이번 주 리듬" : "이달의 형태", $("span", { class: "count" }, "사람 발화 " + p.totals.messages + " · 활동 " + p.totals.active_people + "명 · 보고자 " + p.totals.reporters + "명" + coverageText(p.totals))),
     card({}, kind === "week" ? weekBars(p.activity) : monthHeat(p.activity)));
 
   // 사람별 진행 — 실제 진행 위주
@@ -277,14 +277,31 @@ function periodBody(p, kind) {
   return nodes;
 }
 
+// 날의 상태 — 미도래 · 미확보(수집 기록 없음) · 부분(일부 방 실패) · 관측. 0(무활동)과 미확보를 섞지 않는다.
+const DAY_NOTE = { future: "미도래", unseen: "미확보 — 이 날은 수집 기록이 없다(조용한 날이 아니다)", partial: "부분 수집 — 일부 방을 못 훑었다", observed: "", unknown: "" };
+function dayTitle(a) {
+  if (a.state === "future") return a.date + " · 미도래";
+  if (a.messages === null) return a.date + " · " + DAY_NOTE[a.state];
+  if (a.state === "unseen") return a.date + " · 발화 " + a.messages + " · 보고자 " + a.reporters + " · 수집 기록에 없는 날 — 실시간분 등 일부만 있을 수 있다";
+  return a.date + " · 발화 " + a.messages + " · 보고자 " + a.reporters + (DAY_NOTE[a.state] ? " · " + DAY_NOTE[a.state] : "");
+}
+function coverageText(t) {
+  if (!t.coverage_known) return "";
+  const bits = ["관측 " + t.observed_days + "/" + t.past_days + "일"];
+  if (t.unseen_days) bits.push("미확보 " + t.unseen_days + "일");
+  if (t.partial_days) bits.push("부분 " + t.partial_days + "일");
+  return " · " + bits.join(" · ");
+}
+
 function weekBars(activity) {
   const peak = Math.max(1, ...activity.map((a) => a.messages || 0));
   return $("div", { class: "bars" }, stagger(activity.map((a) => {
-    const future = a.messages === null;
-    const h = future ? 100 : Math.max(4, Math.round(((a.messages || 0) / peak) * 100));
+    const future = a.state === "future" || (a.state === undefined && a.messages === null);
+    const unseen = a.messages === null && !future;
+    const h = future || unseen ? 100 : Math.max(4, Math.round(((a.messages || 0) / peak) * 100));
     return $("div", { class: "col" },
-      $("span", { class: "n" }, future ? "" : a.messages),
-      $("div", { class: "bar " + (future ? "future" : a.messages ? "" : "none"), style: "height:" + h + "%", title: a.date + (future ? " · 미도래" : " · 발화 " + a.messages + " · 보고자 " + a.reporters) }),
+      $("span", { class: "n" }, future ? "" : unseen ? "미확보" : a.messages + (a.state === "partial" ? "*" : "")),
+      $("div", { class: "bar " + (future ? "future" : unseen ? "unseen" : a.messages ? "" : "none") + (a.state === "partial" ? " partial" : "") + (a.state === "unseen" && !unseen ? " nomanifest" : ""), style: "height:" + h + "%", title: dayTitle(a) }),
       $("div", { class: "dots", title: "일일보고 " + (a.reporters || 0) + "명" }, stagger(Array.from({ length: Math.min(8, a.reporters || 0) }, () => $("i")))),
       $("span", { class: "d" }, a.weekday + " " + a.date.slice(5)));
   })));
@@ -297,11 +314,12 @@ function monthHeat(activity) {
   const cells = [..."월화수목금토일"].map((d) => $("div", { class: "wd" }, d));
   for (let i = 0; i < pad; i++) cells.push($("div", { class: "c blank" }));
   activity.forEach((a, i) => {
-    const future = a.messages === null;
-    const k = future ? 0 : (a.messages || 0) / peak;
-    const bg = future ? "" : "background:rgba(232,163,61," + (0.08 + k * 0.82).toFixed(2) + ")";
-    const c = $("div", { class: "c" + (future ? " future" : ""), style: bg + ";--i:" + i, title: a.date + (future ? " · 미도래" : " · 발화 " + a.messages + " · 보고자 " + a.reporters) },
-      $("span", {}, a.date.slice(8)), $("b", {}, future ? "" : a.messages));
+    const future = a.state === "future" || (a.state === undefined && a.messages === null);
+    const unseen = a.messages === null && !future;
+    const k = future || unseen ? 0 : (a.messages || 0) / peak;
+    const bg = future || unseen ? "" : "background:rgba(232,163,61," + (0.08 + k * 0.82).toFixed(2) + ")";
+    const c = $("div", { class: "c" + (future ? " future" : unseen ? " unseen" : "") + (a.state === "partial" ? " partial" : "") + (a.state === "unseen" && !unseen ? " nomanifest" : ""), style: bg + ";--i:" + i, title: dayTitle(a) },
+      $("span", {}, a.date.slice(8)), $("b", {}, future ? "" : unseen ? "?" : a.messages));
     cells.push(c);
   });
   return $("div", { class: "heat" }, cells);

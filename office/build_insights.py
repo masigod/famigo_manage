@@ -43,6 +43,35 @@ SCHEMA_VERSION = 1
 # ---------------------------------------------------------------------------
 
 
+def load_coverage(data_dir: Path) -> dict | None:
+    """수집 기록(raw/<주>/_manifest.json) → {날짜: {swept, failed, coverage}}. 기록이 하나도 없으면 None.
+
+    실측 구조(2026-12-07): {"week", "range": [시작, 끝], "days": {"YYYY-MM-DD": {"swept": [방…], "failed": [방…],
+    "note", "coverage", "written"}}}. 기록에 있는 날 = 훑은 날이다 — 원문이 없으면 '무활동'(검증된 0),
+    기록에 없는 날은 '미확보'다. 둘을 섞지 않는다(lark-weekly-analysis §3).
+    """
+    files = sorted((data_dir / "raw").glob("*/_manifest.json"))
+    if not files:
+        return None
+    out: dict[str, dict] = {}
+    for f in files:
+        try:
+            days = json.loads(f.read_text(encoding="utf-8")).get("days") or {}
+        except (OSError, json.JSONDecodeError, AttributeError):
+            continue
+        rows = days.items() if isinstance(days, dict) else ((d.get("date"), d) for d in days if isinstance(d, dict))
+        for date, d in rows:
+            if not isinstance(date, str) or not isinstance(d, dict):
+                continue
+            n = lambda v: len(v) if isinstance(v, list) else v if isinstance(v, int) else 0  # noqa: E731
+            prev = out.get(date[:10])
+            cur = {"swept": n(d.get("swept")), "failed": n(d.get("failed")), "coverage": d.get("coverage")}
+            # 같은 날이 두 주 기록에 걸치면 더 많이 훑은 쪽
+            if not prev or cur["swept"] > prev["swept"]:
+                out[date[:10]] = cur
+    return out
+
+
 def load_messages(data_dir: Path, live_path: Path | None) -> tuple[list[dict], dict]:
     """예약 원문 + 실시간 원문을 msg_id 로 합친다. 예약 원문이 정본이다 — 같은 msg_id 면 그쪽을 쓴다."""
     out, seen = [], set()
@@ -232,7 +261,7 @@ def build_insights(data_dir: Path, briefs_dir: Path, roster: dict | None, live_p
     return {
         "schema": SCHEMA_VERSION,
         "generated_at": now.isoformat(timespec="seconds"),
-        "periods": build_periods(todos, messages, persons, campaigns, reports, now.astimezone(KST).date()),
+        "periods": build_periods(todos, messages, persons, campaigns, reports, now.astimezone(KST).date(), coverage=load_coverage(data_dir)),
         "persons": dict(sorted(persons.items())),
         "rooms": dict(sorted(rooms.items(), key=lambda kv: kv[1]["last"] or "", reverse=True)),
         "messages": messages,

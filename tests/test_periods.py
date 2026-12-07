@@ -110,3 +110,42 @@ class PeriodsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CoverageTest(unittest.TestCase):
+    """수집 기록이 있으면: 훑은 날의 0 = 무활동, 기록 없는 날 = 미확보(None), 일부 실패 = 부분."""
+
+    def test_day_states(self):
+        cov = {"2026-09-21": {"swept": 73, "failed": 0}, "2026-09-22": {"swept": 73, "failed": 0},
+               "2026-09-23": {"swept": 73, "failed": 2}}  # 9/24 는 기록 없음
+        w = periods.build_periods(TODOS, MESSAGES, PERSONS, CAMPAIGNS, REPORTS, TODAY, coverage=cov)["weeks"][0]
+        days = {a["date"]: a for a in w["activity"]}
+        self.assertEqual((days["2026-09-22"]["state"], days["2026-09-22"]["messages"]), ("observed", 0))  # 검증된 0
+        self.assertEqual(days["2026-09-23"]["state"], "partial")
+        self.assertEqual((days["2026-09-24"]["state"], days["2026-09-24"]["messages"]), ("unseen", None))  # 0 이 아니다
+        self.assertEqual(days["2026-09-25"]["state"], "future")
+        t = w["totals"]
+        self.assertEqual((t["observed_days"], t["partial_days"], t["unseen_days"], t["past_days"]), (3, 1, 1, 4))
+        self.assertTrue(t["coverage_known"])
+
+    def test_no_manifests_means_unknown_not_unseen(self):
+        w = periods.build_periods(TODOS, MESSAGES, PERSONS, CAMPAIGNS, REPORTS, TODAY)["weeks"][0]
+        self.assertEqual({a["state"] for a in w["activity"] if a["state"] != "future"}, {"unknown"})
+        self.assertFalse(w["totals"]["coverage_known"])
+
+    def test_load_coverage_reads_real_manifest_shape(self):
+        import json
+        import tempfile
+
+        import build_insights
+        with tempfile.TemporaryDirectory() as d:
+            wk = Path(d) / "raw" / "2026-W41_1005-1011"
+            wk.mkdir(parents=True)
+            (wk / "_manifest.json").write_text(json.dumps({
+                "week": "2026-W41_1005-1011", "range": ["2026-10-05", "2026-10-11"],
+                "days": {"2026-10-05": {"swept": ["a"] * 73, "failed": [], "note": "", "coverage": "full", "written": "2026-10-06"},
+                         "2026-10-06": {"swept": ["a"] * 70, "failed": ["b", "c"], "note": "", "coverage": "partial", "written": "2026-10-07"}}}))
+            cov = build_insights.load_coverage(Path(d))
+            self.assertEqual(cov["2026-10-05"], {"swept": 73, "failed": 0, "coverage": "full"})
+            self.assertEqual(cov["2026-10-06"]["failed"], 2)
+            self.assertIsNone(build_insights.load_coverage(Path(d) / "nothing"))

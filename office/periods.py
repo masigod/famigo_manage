@@ -61,7 +61,19 @@ def _dedup(items, limit):
     return out[:limit]
 
 
-def _period(kind, pid, label, start, end, today, *, todos, messages, reports_by_person, campaigns, report_ids):
+def _day_state(d, today, coverage):
+    """미도래 · 관측(훑었다) · 부분(일부 방 실패) · 미확보(수집 기록 없음) · 모름(수집 기록이 아예 없는 데이터)."""
+    if d > today:
+        return "future"
+    if coverage is None:
+        return "unknown"
+    c = coverage.get(d.isoformat())
+    if not c or not c.get("swept"):
+        return "unseen"
+    return "partial" if c.get("failed") else "observed"
+
+
+def _period(kind, pid, label, start, end, today, *, todos, messages, reports_by_person, campaigns, report_ids, coverage=None):
     days = [(start + dt.timedelta(days=i)) for i in range((end - start).days + 1)]
 
     # ── To-do 흐름 ──
@@ -139,13 +151,16 @@ def _period(kind, pid, label, start, end, today, *, todos, messages, reports_by_
         })
     progress.sort(key=lambda p: (-p["report_days"], p["name"]))
 
-    activity = [
-        {"date": d.isoformat(), "weekday": "월화수목금토일"[d.weekday()],
-         # 오늘 이후는 미도래(None) — 0(무활동)과 다르다
-         "messages": per_day.get(d, 0) if d <= today else None,
-         "reporters": len(reporters_by_day.get(d, ())) if d <= today else None}
-        for d in days
-    ]
+    activity = []
+    for d in days:
+        state = _day_state(d, today, coverage)
+        # 미도래는 None. 미확보 날에 원문이 하나도 없으면 0 이 아니라 None — 못 거둔 날을 '조용한 날'로 그리지 않는다.
+        unseen_empty = state == "unseen" and not per_day.get(d)
+        activity.append({
+            "date": d.isoformat(), "weekday": "월화수목금토일"[d.weekday()], "state": state,
+            "messages": None if state == "future" or unseen_empty else per_day.get(d, 0),
+            "reporters": None if state == "future" or unseen_empty else len(reporters_by_day.get(d, ())),
+        })
 
     # ── 캠페인 ──
     launched = [c["name"] for c in campaigns if (d := _date(c.get("launch"))) and start <= d <= end]
@@ -179,13 +194,19 @@ def _period(kind, pid, label, start, end, today, *, todos, messages, reports_by_
             "active_people": len(people),
             "reporters": len({p["name"] for p in progress}),
             "report_days": sum(p["report_days"] for p in progress),
+            # 수집 커버리지 — 이게 비면 위 숫자들은 '그 기간 전체'가 아니다
+            "observed_days": sum(1 for a in activity if a["state"] in ("observed", "partial")),
+            "partial_days": sum(1 for a in activity if a["state"] == "partial"),
+            "unseen_days": sum(1 for a in activity if a["state"] == "unseen"),
+            "past_days": sum(1 for a in activity if a["state"] != "future"),
+            "coverage_known": coverage is not None,
         },
         "campaigns": {"launched": launched, "ended": ended},
         "report": report_ids.get(pid),
     }
 
 
-def build_periods(todos, messages, persons, campaigns, reports, today: dt.date) -> dict:
+def build_periods(todos, messages, persons, campaigns, reports, today: dt.date, coverage: dict | None = None) -> dict:
     """주간(최근 16주)·월간(최근 12개월). todos 는 board_status 가 붙은 장부, messages 는 사람 발화."""
     human = [m for m in messages if m.get("type") != "system" and m.get("author") not in (None, "?", "system")]
     reports_by_person = {n: p.get("daily_reports", []) for n, p in persons.items()}
@@ -202,7 +223,7 @@ def build_periods(todos, messages, persons, campaigns, reports, today: dt.date) 
 
     weekly_ids = {r["date"]: r["id"] for r in reports if r["kind"] == "weekly" and r.get("date")}
     monthly_ids = {r["date"]: r["id"] for r in reports if r["kind"] == "monthly" and r.get("date")}
-    common = dict(todos=todos, messages=human, reports_by_person=reports_by_person, campaigns=campaigns)
+    common = dict(todos=todos, messages=human, reports_by_person=reports_by_person, campaigns=campaigns, coverage=coverage)
 
     weeks, s = [], week_start(today)
     while len(weeks) < MAX_WEEKS and s + dt.timedelta(days=6) >= week_start(first):
