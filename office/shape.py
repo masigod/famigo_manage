@@ -101,6 +101,14 @@ def main(argv=None):
         report["raw (파일명 형식)"] = re.sub(r"__.*\.jsonl$", "__<room>.jsonl", f"{sample.parent.name}/{sample.name}")
         report["raw (첫 행)"] = skeleton(first_jsonl(sample))
         report["raw (파일 수)"] = len(raw)
+    # 수집 기록(커버리지의 진실의 원천) — 어느 날을 훑었고 어느 날을 못 훑었나. 구조만, 가장 최근 것과 10월 것.
+    manifests = sorted((d / "raw").glob("*/_manifest.json")) if (d / "raw").is_dir() else []
+    if manifests:
+        report["manifest (파일 수)"] = len(manifests)
+        october = [x for x in manifests if re.search(r"_10\d\d-", x.parent.name)]  # 10월에 시작하는 주
+        for label, m in (("가장 최근", manifests[-1]), ("10월 주", october[0] if october else None)):
+            if m:
+                report[f"manifest ({label} {m.parent.name})"] = skeleton(json.loads(m.read_text(encoding="utf-8")))
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 
